@@ -1,0 +1,119 @@
+<!doctype html>
+<html>
+<head>
+<style>
+body{font-family:system-ui,sans-serif;font-size:14px;color:#1c2330;margin:12px}
+label{display:block;margin:10px 0 4px}
+input,select{font-size:14px;padding:6px}
+button{background:#1f4e5f;color:#fff;border:0;border-radius:6px;padding:8px 16px;margin-top:14px}
+button:disabled{opacity:.5}
+table{border-collapse:collapse;width:100%;margin-top:10px}
+th,td{border-bottom:1px solid #e3e8ec;padding:5px;text-align:left;vertical-align:top}
+td input[type=text]{width:100%}
+tr.review{background:#fff6e0}
+#msg{margin-top:10px;font-weight:600}
+</style>
+</head>
+<body>
+<datalist id="cats"><? categories.forEach(function (c) { ?><option value="<?= c ?>"></option><? }); ?></datalist>
+
+<? if (mode === 'add') { ?>
+<form id="add">
+  <label>Date <input type="date" id="date" required></label>
+  <label>Paid to <input type="text" id="vendor" required></label>
+  <label>Category <input list="cats" id="category" required></label>
+  <label>Amount (₹) <input type="number" id="amount" min="1" step="0.01" required></label>
+  <label>Remarks (admins only) <input type="text" id="remarks" size="50"></label>
+  <button id="go">Save expense</button>
+</form>
+<? } else { ?>
+<label>Month <input type="month" id="month"></label>
+<label>Statement PDF <input type="file" id="file" accept="application/pdf"></label>
+<label>PDF password, if any (stays in your browser) <input type="password" id="pw" autocomplete="off"></label>
+<button id="read">Read PDF</button>
+<div id="preview"></div>
+<button id="save" hidden>Save ticked rows</button>
+<? } ?>
+<div id="msg"></div>
+
+<? if (mode === 'pdf') { ?>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<? } ?>
+<script>
+const $ = id => document.getElementById(id);
+const say = t => $('msg').textContent = t;
+const run = (name, ok, ...args) => google.script.run.withSuccessHandler(ok)
+  .withFailureHandler(e => { say(e.message); document.querySelectorAll('button').forEach(b => b.disabled = false); })[name](...args);
+
+if ($('add')) {
+  $('add').onsubmit = e => {
+    e.preventDefault();
+    $('go').disabled = true;
+    const x = {};
+    ['date', 'vendor', 'category', 'amount', 'remarks'].forEach(k => x[k] = $(k).value);
+    run('saveExpense', t => { say(t + ' Add another or close this box.'); $('add').reset(); $('go').disabled = false; }, x);
+  };
+} else {
+  let proposals = [], inputs = [];
+
+  async function linesOf(file) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer(), password: $('pw').value, isEvalSupported: false }).promise;
+    const lines = [];
+    for (let p = 1; p <= doc.numPages; p++) {
+      const content = await (await doc.getPage(p)).getTextContent();
+      const items = content.items.filter(i => i.str.trim())
+        .map(i => ({ x: i.transform[4], y: i.transform[5], w: i.width, t: i.str }))
+        .sort((a, b) => b.y - a.y);
+      let row = [];
+      const flush = () => { if (row.length) lines.push(row.sort((a, b) => a.x - b.x).map(({ x, w, t }) => ({ x, w, t }))); row = []; };
+      items.forEach(i => { if (row.length && Math.abs(row[0].y - i.y) > 3) flush(); row.push(i); });
+      flush();
+    }
+    return lines;
+  }
+
+  function preview(list) {
+    proposals = list; inputs = [];
+    $('preview').textContent = '';
+    $('read').disabled = false;
+    $('save').hidden = !list.length;
+    if (!list.length) return say('No payments in that month.');
+    say(list.length + ' payments found. Highlighted rows go to NeedsReview.');
+    const t = document.createElement('table');
+    const head = t.insertRow();
+    ['Save', 'Date', 'Narration', 'Category', 'Amount', 'Remarks'].forEach(h => head.appendChild(document.createElement('th')).textContent = h);
+    list.forEach(p => {
+      const tr = t.insertRow();
+      if (p.review) tr.className = 'review';
+      const tick = Object.assign(document.createElement('input'), { type: 'checkbox', checked: !p.saved, disabled: p.saved });
+      const cat = Object.assign(document.createElement('input'), { type: 'text', value: p.category });
+      cat.setAttribute('list', 'cats');
+      const note = Object.assign(document.createElement('input'), { type: 'text', value: p.saved ? 'Already saved' : p.remarks });
+      [tick, p.date, p.vendor, cat, '₹' + p.amount.toLocaleString('en-IN'), note].forEach(v => tr.insertCell().append(v));
+      inputs.push({ tick, cat, note });
+    });
+    $('preview').append(t);
+  }
+
+  $('read').onclick = async () => {
+    if (!$('month').value || !$('file').files[0]) return say('Pick the month and the PDF.');
+    $('read').disabled = true; say('Reading...');
+    try {
+      run('readStatement', preview, await linesOf($('file').files[0]), $('month').value);
+    } catch (e) {
+      $('read').disabled = false;
+      say(e.name === 'PasswordException' ? 'Wrong or missing PDF password.' : 'Could not read this PDF: ' + e.message);
+    }
+  };
+
+  $('save').onclick = () => {
+    $('save').disabled = true;
+    const rows = proposals.map((p, i) => ({ ...p, category: inputs[i].cat.value, remarks: inputs[i].note.value }))
+      .filter((p, i) => inputs[i].tick.checked);
+    run('saveStatementRows', t => { say(t); $('save').disabled = false; $('save').hidden = true; }, rows);
+  };
+}
+</script>
+</body>
+</html>

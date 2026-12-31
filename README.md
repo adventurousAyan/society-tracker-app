@@ -29,3 +29,12 @@
 - Anyone with the link can see flat-wise dues and expenses.
 - Importing runs hourly and needs email text; amounts inside PDF attachments are not read.
 - After editing code, use Deploy > Manage deployments > Edit > New version.
+
+## Admin screens (Sheet editors only)
+Add `Admin.gs` (script) and `Admin.html` (HTML file named `Admin`), save and reload the Sheet.
+- **Society > Add expense**: manual entry with admin-only remarks.
+- **Society > Upload statement PDF**: pick a month and an HDFC statement. Money-out rows are listed
+  for review; doubtful ones go to NeedsReview with a remark. The PDF password stays in the browser.
+
+## Old history (one time)
+Add `History.gs`, put `History sheet link` and the old Google Sheet's link in Settings, run `importHistory`.

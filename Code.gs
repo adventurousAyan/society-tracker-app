@@ -2,8 +2,8 @@ const LABEL = 'society-expense';
 const SHEETS = {
   Flats: ['Flat', 'Monthly fee', 'From month (yyyy-mm)', 'To month (blank = current)'],
   Payments: ['Month (yyyy-mm)', 'Flat', 'Amount', 'Paid on', 'Mode', 'Note'],
-  Expenses: ['Date', 'Vendor', 'Category', 'Amount', 'Source', 'Message ID'],
-  NeedsReview: ['Date', 'Vendor', 'Category', 'Amount', 'Subject', 'Message ID', 'Reason'],
+  Expenses: ['Date', 'Vendor', 'Category', 'Amount', 'Source', 'Message ID', 'Remarks'],
+  NeedsReview: ['Date', 'Vendor', 'Category', 'Amount', 'Subject', 'Message ID', 'Remarks'],
   Settings: ['Key', 'Value']
 };
 const CATEGORIES = [
@@ -51,6 +51,8 @@ function seedFlats_(sh) {
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Society')
+    .addItem('Add expense', 'showAddExpense')
+    .addItem('Upload statement PDF', 'showUploadPdf')
     .addItem('Import emails now', 'importExpenses')
     .addItem('Approve selected review row', 'approveReviewRow')
     .addItem('Tidy up sheet formatting', 'formatSheets')
@@ -135,7 +137,7 @@ function approveReviewRow() {
   if (sh.getName() !== 'NeedsReview' || row < 2) return ui.alert('Select a row in NeedsReview.');
   const r = sh.getRange(row, 1, 1, 7).getValues()[0];
   if (!(Number(r[3]) > 0)) return ui.alert('Enter the amount first.');
-  ss.getSheetByName('Expenses').appendRow([r[0], r[1], r[2], Number(r[3]), 'Reviewed', r[5]]);
+  ss.getSheetByName('Expenses').appendRow([r[0], r[1], r[2], Number(r[3]), 'Reviewed', r[5], r[6]]);
   sh.deleteRow(row);
 }
 
