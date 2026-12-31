@@ -1,0 +1,70 @@
+<!doctype html>
+<html>
+<head>
+<style>
+body{font-family:system-ui,sans-serif;max-width:720px;margin:0 auto;padding:16px;color:#1c2330}
+.cards{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.card{flex:1;min-width:130px;border:1px solid #dde1e7;border-radius:8px;padding:10px}
+.card b{display:block;font-size:1.3rem}
+table{width:100%;border-collapse:collapse;margin-bottom:20px;font-size:.92rem}
+th,td{text-align:left;padding:6px;border-bottom:1px solid #eee}
+select{font-size:1rem;padding:6px;margin-right:6px}
+</style>
+</head>
+<body>
+<h2>Society Maintenance</h2>
+<select id="year"></select><select id="month"></select>
+<div id="status">Loading...</div>
+<div class="cards" id="cards"></div>
+<h3>Flats</h3><table id="flats"></table>
+<h3>Expenses</h3><table id="expenses"></table>
+<script>
+const $ = id => document.getElementById(id);
+const money = n => '₹' + Number(n).toLocaleString('en-IN');
+const names = ['Whole year','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const now = new Date();
+for (let y = now.getFullYear(); y >= now.getFullYear() - 6; y--) $('year').add(new Option(y, y));
+names.forEach((n, i) => $('month').add(new Option(n, i ? '-' + String(i).padStart(2, '0') : '')));
+$('month').selectedIndex = now.getMonth() + 1;
+
+// textContent keeps email-derived text from being run as HTML
+function table(id, head, rows) {
+  const t = $(id);
+  t.textContent = '';
+  [head, ...rows].forEach((r, i) => {
+    const tr = t.insertRow();
+    r.forEach(v => { const c = document.createElement(i ? 'td' : 'th'); c.textContent = v; tr.appendChild(c); });
+  });
+}
+
+let latest = 0;
+function load() {
+  const mine = ++latest;
+  $('status').textContent = 'Loading...';
+  google.script.run
+    .withSuccessHandler(d => { if (mine === latest) show(d); })
+    .withFailureHandler(e => { $('status').textContent = 'Could not load: ' + e.message; })
+    .getData($('year').value + $('month').value);
+}
+
+function show(d) {
+  $('status').textContent = '';
+  $('cards').textContent = '';
+  [['Collected', d.collected], ['Spent', d.spent], ['Closing balance', d.balance]].forEach(([label, v]) => {
+    const el = document.createElement('div');
+    el.className = 'card';
+    el.append(label, Object.assign(document.createElement('b'), { textContent: money(v) }));
+    $('cards').append(el);
+  });
+  table('flats', ['Flat', 'Billed', 'Paid', 'Due'], d.flats.map(f => {
+    const due = f.billed - f.paid;
+    return [f.flat, money(f.billed), money(f.paid), due > 0 ? money(due) : due < 0 ? money(-due) + ' advance' : 'Clear'];
+  }));
+  table('expenses', ['Date', 'Vendor', 'Category', 'Amount'], d.expenses.map(e => [e.date, e.vendor, e.category, money(e.amount)]));
+}
+
+$('year').onchange = $('month').onchange = load;
+load();
+</script>
+</body>
+</html>
