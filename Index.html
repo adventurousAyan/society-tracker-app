@@ -33,9 +33,11 @@ tr.total td{font-weight:700;border-top:2px solid var(--brand)}
 <main>
 <div id="status">Loading...</div>
 <div class="cards" id="cards"></div>
-<nav><button id="bm" class="on">Monthly maintenance</button><button id="be">Expenses</button></nav>
+<nav><button id="bm" class="on">Monthly maintenance</button><button id="bw">Water</button><button id="be">Expenses</button><button id="bo">Other income</button></nav>
 <section id="maint"></section>
+<section id="water" hidden></section>
 <section id="exp" hidden></section>
+<section id="other" hidden></section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -79,10 +81,10 @@ const dueOf = f => Object.keys(f.billed).reduce((s, k) => s + Math.max(f.billed[
 
 function show(d) {
   $('status').textContent = '';
-  ['cards', 'maint', 'exp'].forEach(id => $(id).textContent = '');
+  ['cards', 'maint', 'water', 'exp', 'other'].forEach(id => $(id).textContent = '');
   const months = d.months.slice().reverse(); // latest first, like the old sheet
-  [['Collected ' + d.year, d.collected], ['Spent ' + d.year, d.spent],
-   ['Pending dues', d.flats.reduce((s, f) => s + dueOf(f), 0)], ['Closing balance', d.balance]].forEach(([name, v]) => {
+  [['Maintenance ' + d.year, d.collected], ['Water ' + d.year, d.water || 0], ['Other income ' + d.year, (d.otherIncome || []).reduce((s, e) => s + e.amount, 0)], ['Spent ' + d.year, d.spent],
+   ['Maintenance dues', d.flats.reduce((s, f) => s + dueOf(f), 0)], ['Water dues', d.waterFlats.reduce((s, f) => s + dueOf(f), 0)], ['Closing balance', d.balance]].forEach(([name, v]) => {
     const c = el('div', name, 'card');
     c.append(el('b', money(v)));
     $('cards').append(c);
@@ -91,6 +93,24 @@ function show(d) {
   const blocks = [...new Set(d.flats.map(f => f.flat.split('-')[0]))];
   blocks.forEach(b => section($('maint'), b + ' Block', ['Flat', ...months.map(label), 'Due'],
     d.flats.filter(f => f.flat.split('-')[0] === b).map(f => [f.flat, ...months.map(k => cell(f, k)), money(dueOf(f))])));
+
+  const wm = d.waterMonths.slice().reverse();
+  if (!wm.length) $('water').append(el('p', 'No water charges entered.'));
+  else {
+    section($('water'), 'Charge per flat', wm.map(label), [wm.map(k => money(d.waterFlats[0] ? d.waterFlats[0].billed[k] : 0))]);
+    [...new Set(d.waterFlats.map(f => f.flat.split('-')[0]))].forEach(b => section($('water'), b + ' Block', ['Flat', ...wm.map(label), 'Due'],
+      d.waterFlats.filter(f => f.flat.split('-')[0] === b).map(f => [f.flat, ...wm.map(k => cell(f, k)), money(dueOf(f))])));
+  }
+
+  const oi = d.otherIncome || [];
+  if (!oi.length) $('other').append(el('p', 'No other income recorded for ' + d.year + '.'));
+  else {
+    const total = list => money(list.reduce((s, e) => s + e.amount, 0));
+    section($('other'), 'Total by category', ['Category', 'Amount'],
+      [...[...new Set(oi.map(e => e.category))].sort().map(c => [c, total(oi.filter(e => e.category === c))]), ['Total', total(oi)]], true);
+    section($('other'), 'All receipts', ['Date', 'Category', 'Flat', 'Amount'],
+      oi.map(e => [e.date, e.category, e.flat || '-', money(e.amount)]));
+  }
 
   if (!d.expenses.length) { $('exp').append(el('p', 'No expenses recorded for ' + d.year + '.')); return; }
   const sum = list => list.reduce((s, e) => s + e.amount, 0);
@@ -115,12 +135,15 @@ function load() {
     .withFailureHandler(e => { $('status').textContent = 'Could not load: ' + e.message; })
     .getData($('year').value);
 }
-function tab(exp) {
-  $('maint').hidden = exp; $('exp').hidden = !exp;
-  $('be').className = exp ? 'on' : ''; $('bm').className = exp ? '' : 'on';
+function tab(name) {
+  [['maint', 'bm'], ['water', 'bw'], ['exp', 'be'], ['other', 'bo']].forEach(([id, btn]) => {
+    $(id).hidden = id !== name; $(btn).className = id === name ? 'on' : '';
+  });
 }
-$('bm').onclick = () => tab(false);
-$('be').onclick = () => tab(true);
+$('bm').onclick = () => tab('maint');
+$('bw').onclick = () => tab('water');
+$('be').onclick = () => tab('exp');
+$('bo').onclick = () => tab('other');
 $('year').onchange = load;
 load();
 </script>

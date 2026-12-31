@@ -2,118 +2,208 @@
 <html>
 <head>
 <style>
-body{font-family:system-ui,sans-serif;font-size:14px;color:#1c2330;margin:12px}
+body{font-family:system-ui,sans-serif;font-size:13px;color:#1c2330;margin:12px}
 label{display:block;margin:10px 0 4px}
-input,select{font-size:14px;padding:6px}
-button{background:#1f4e5f;color:#fff;border:0;border-radius:6px;padding:8px 16px;margin-top:14px}
+input,select{font-size:13px;padding:5px}
+button{background:#1f4e5f;color:#fff;border:0;border-radius:6px;padding:8px 18px;margin-top:12px;font-size:14px}
 button:disabled{opacity:.5}
 table{border-collapse:collapse;width:100%;margin-top:10px}
-th,td{border-bottom:1px solid #e3e8ec;padding:5px;text-align:left;vertical-align:top}
-td input[type=text]{width:100%}
-tr.review{background:#fff6e0}
-#msg{margin-top:10px;font-weight:600}
+th,td{border-bottom:1px solid #e3e8ec;padding:4px;text-align:left;vertical-align:top}
+tr.check{background:#fff6e0}
+button.small{padding:4px 10px;margin:0;font-size:12px;white-space:nowrap}
+td.split{padding:0 4px}
+.part{display:flex;gap:6px;margin:3px 0 3px 40px;flex-wrap:wrap}
+.note{color:#6b4a00;font-size:12px;margin-top:3px}
+.narr{max-width:240px;word-break:break-word}
+#msg,#summary{margin-top:10px;font-weight:600}
+[hidden]{display:none}
 </style>
 </head>
 <body>
 <datalist id="cats"><? categories.forEach(function (c) { ?><option value="<?= c ?>"></option><? }); ?></datalist>
 
-<? if (mode === 'add') { ?>
-<form id="add">
-  <label>Date <input type="date" id="date" required></label>
-  <label>Paid to <input type="text" id="vendor" required></label>
-  <label>Category <input list="cats" id="category" required></label>
-  <label>Amount (₹) <input type="number" id="amount" min="1" step="0.01" required></label>
-  <label>Remarks (admins only) <input type="text" id="remarks" size="50"></label>
-  <button id="go">Save expense</button>
+<datalist id="flats"><? residents.forEach(function (r) { ?><option value="<?= r.flat ?>" data-who="<?= [r.owner, r.tenant].filter(String).join(' / ') ?>"><?= [r.owner, r.tenant].filter(String).join(' / ') ?></option><? }); ?></datalist>
+
+<form id="add" hidden>
+  <label>Type <select id="kind"><option>Expense</option><option>Maintenance</option><option>Water</option><option>Water charge</option></select></label>
+  <label class="exp mnt wat">Date <input type="date" id="date"></label>
+  <label class="exp">Paid to <input type="text" id="vendor"></label>
+  <label class="exp">Category (pick or type a new one) <input list="cats" id="category"></label>
+  <label class="mnt wat">Flat <input type="text" id="flat" list="flats" placeholder="A-101"></label>
+  <label class="mnt wat chg">For month <input type="month" id="forMonth"></label>
+  <label>Amount (₹, per flat for a water charge) <input type="number" id="amount" min="1" step="0.01" required></label>
+  <label class="exp mnt wat">Remarks (admins only) <input type="text" id="remarks" size="50"></label>
+  <button id="go">Save</button>
 </form>
-<? } else { ?>
-<label>Month <input type="month" id="month"></label>
-<label>Statement PDF <input type="file" id="file" accept="application/pdf"></label>
-<label>PDF password, if any (stays in your browser) <input type="password" id="pw" autocomplete="off"></label>
-<button id="read">Read PDF</button>
+
+<div id="upload" hidden>
+  <label>Month <input type="month" id="month"></label>
+  <label>Statement PDF <input type="file" id="file" accept="application/pdf"></label>
+  <label>PDF password, if any (stays in your browser) <input type="password" id="pw" autocomplete="off"></label>
+  <button id="read">Read PDF</button>
+</div>
+<div id="summary"></div>
 <div id="preview"></div>
-<button id="save" hidden>Save ticked rows</button>
-<? } ?>
+<button id="save" hidden>Save all</button>
 <div id="msg"></div>
 
-<? if (mode === 'pdf') { ?>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-<? } ?>
 <script>
+const MODE = '<?= mode ?>';
 const $ = id => document.getElementById(id);
 const say = t => $('msg').textContent = t;
+const make = (tag, props) => Object.assign(document.createElement(tag), props || {});
 const run = (name, ok, ...args) => google.script.run.withSuccessHandler(ok)
   .withFailureHandler(e => { say(e.message); document.querySelectorAll('button').forEach(b => b.disabled = false); })[name](...args);
 
-if ($('add')) {
+let rows = [], inputs = [];
+
+// Fields that do not apply to the chosen type are hidden
+function fit(i) {
+  const { type, flat, months, water, waterFor, category, add, split } = inputs[i];
+  flat.hidden = !['Maintenance', 'Water', 'Other income'].includes(type.value);
+  months.hidden = water.hidden = type.value !== 'Maintenance';
+  waterFor.hidden = !['Maintenance', 'Water'].includes(type.value);
+  category.hidden = !['Expense', 'Other income'].includes(type.value);
+  add.hidden = split.hidden = type.value === 'Ignore' || rows[i].saved !== '';
+}
+
+function show(result) {
+  // rows needing a decision come first
+  rows = result.rows.slice().sort((a, b) => (a.saved ? 2 : a.sure ? 1 : 0) - (b.saved ? 2 : b.sure ? 1 : 0));
+  inputs = [];
+  $('preview').textContent = '';
+  $('summary').textContent = result.summary;
+  if ($('read')) $('read').disabled = false;
+  $('save').hidden = !rows.length;
+  if (!rows.length) return say(MODE === 'review' ? 'Nothing waiting for review.' : 'No transactions in that month.');
+  say(rows.filter(r => !r.sure && !r.saved).length + ' of ' + rows.length + ' rows need your check.');
+  const t = make('table'), head = t.insertRow();
+  ['Save', 'Date', 'Narration', 'Amount', 'Type', 'Flat', 'Months (yyyy-mm)', 'Water ₹', 'Water for', 'Category', 'Split'].forEach(h => head.append(make('th', { textContent: h })));
+  rows.forEach((r, i) => {
+    const tr = t.insertRow();
+    if (!r.sure && !r.saved) tr.className = 'check';
+    const tick = make('input', { type: 'checkbox', checked: r.sure && !r.saved, disabled: !!r.saved });
+    const type = make('select');
+    (r.debit ? ['Expense', 'Ignore'] : ['Maintenance', 'Water', 'Other income', 'Ignore']).forEach(v => type.add(new Option(v, v)));
+    type.value = r.type;
+    const box = (value, size) => make('input', { type: 'text', value, size });
+    const flat = box(r.flat, 6), months = box(r.months, 14), water = box(r.water, 5), waterFor = box(r.waterFor, 9), category = box(r.category, 16);
+    category.setAttribute('list', 'cats');
+    flat.setAttribute('list', 'flats');
+    // owner / tenant of the chosen flat, to check it is the right one
+    const who = make('div', { className: 'note' });
+    const name = () => {
+      const found = [...document.querySelectorAll('#flats option')].find(o => o.value === flat.value.trim().toUpperCase());
+      who.hidden = flat.hidden;
+      who.textContent = found ? found.dataset.who : '';
+    };
+    flat.addEventListener('input', name);
+    const narr = make('div', { className: 'narr', textContent: r.narration });
+    narr.append(make('div', { className: 'note', textContent: r.saved || r.remarks }));
+    const amount = (r.debit ? '−₹' : '+₹') + r.amount.toLocaleString('en-IN');
+    [tick, r.date, narr, amount, type, flat, months, water, waterFor, category].forEach(v => tr.insertCell().append(v));
+    // extra lines for a cumulative payment, shown under the row
+    const add = make('button', { type: 'button', textContent: '+ Add', className: 'small' });
+    tr.insertCell().append(add);
+    const split = t.insertRow().insertCell();
+    split.colSpan = 11;
+    split.className = 'split';
+    split.parentNode.className = tr.className;
+    const parts = [], left = make('div', { className: 'note' });
+    const total = () => {
+      const used = parts.reduce((s, p) => s + (Number(p.amount.value) || 0), 0);
+      left.textContent = parts.length ? 'Left for the main line above: ₹' + (Math.round((r.amount - used) * 100) / 100).toLocaleString('en-IN') : '';
+    };
+    const addPart = (part, edited) => {
+      const line = make('div', { className: 'part' });
+      const amount = make('input', { type: 'number', min: 0, step: '0.01', placeholder: 'Amount ₹', value: part.amount });
+      const name = make('input', { type: 'text', placeholder: 'Category (type any)', value: part.category });
+      name.setAttribute('list', 'cats');
+      const note = make('input', { type: 'text', placeholder: 'Note', size: 40, value: part.note });
+      const drop = make('button', { type: 'button', textContent: 'Remove', className: 'small' });
+      const entry = { amount, name, note };
+      parts.push(entry);
+      drop.onclick = () => { parts.splice(parts.indexOf(entry), 1); line.remove(); total(); };
+      line.append(amount, name, note, drop);
+      line.addEventListener('input', () => { tick.checked = true; total(); });
+      split.insertBefore(line, left);
+      if (edited) amount.focus();
+      total();
+    };
+    split.append(left);
+    add.onclick = () => addPart({ amount: '', category: '', note: '' }, true);
+    flat.after(who);
+    type.addEventListener('change', () => setTimeout(name));
+    inputs.push({ tick, type, flat, months, water, waterFor, category, add, split, parts });
+    (r.parts || []).forEach(p => addPart(p));
+    // editing a row ticks it
+    [type, flat, months, water, waterFor, category].forEach(el => el.addEventListener('change', () => { if (!r.saved) tick.checked = true; fit(i); }));
+    fit(i);
+    name();
+  });
+  $('preview').append(t);
+}
+
+$('save').onclick = () => {
+  $('save').disabled = true;
+  const out = rows.map((r, i) => ({ ...r, tick: inputs[i].tick.checked, type: inputs[i].type.value, flat: inputs[i].flat.value,
+    months: inputs[i].months.value, water: inputs[i].water.value, waterFor: inputs[i].waterFor.value, category: inputs[i].category.value,
+    parts: inputs[i].parts.map(p => ({ amount: p.amount.value, category: p.name.value, note: p.note.value })) }))
+    .filter(r => !r.saved);
+  run('saveRows', t => { say(t); $('save').disabled = false; $('save').hidden = true; }, out);
+};
+
+async function linesOf(file) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer(), password: $('pw').value, isEvalSupported: false }).promise;
+  const lines = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const content = await (await doc.getPage(p)).getTextContent();
+    const items = content.items.filter(i => i.str.trim())
+      .map(i => ({ x: i.transform[4], y: i.transform[5], w: i.width, t: i.str }))
+      .sort((a, b) => b.y - a.y);
+    let row = [];
+    const flush = () => { if (row.length) lines.push(row.sort((a, b) => a.x - b.x).map(({ x, w, t }) => ({ x, w, t }))); row = []; };
+    items.forEach(i => { if (row.length && Math.abs(row[0].y - i.y) > 3) flush(); row.push(i); });
+    flush();
+  }
+  return lines;
+}
+
+if (MODE === 'add') {
+  $('add').hidden = false;
+  const swap = () => {
+    const c = { Expense: 'exp', Maintenance: 'mnt', Water: 'wat', 'Water charge': 'chg' }[$('kind').value];
+    document.querySelectorAll('.exp,.mnt,.wat,.chg').forEach(l => l.hidden = !l.classList.contains(c));
+  };
+  $('kind').onchange = swap; swap();
   $('add').onsubmit = e => {
     e.preventDefault();
     $('go').disabled = true;
     const x = {};
-    ['date', 'vendor', 'category', 'amount', 'remarks'].forEach(k => x[k] = $(k).value);
-    run('saveExpense', t => { say(t + ' Add another or close this box.'); $('add').reset(); $('go').disabled = false; }, x);
+    ['kind', 'date', 'vendor', 'category', 'flat', 'amount', 'remarks'].forEach(k => x[k] = $(k).value);
+    x.month = $('forMonth').value;
+    run('saveCash', t => { say(t + ' Add another or close this box.'); $('add').reset(); swap(); $('go').disabled = false; }, x);
   };
+} else if (MODE === 'review') {
+  say('Loading...');
+  run('readReview', show);
 } else {
-  let proposals = [], inputs = [];
-
-  async function linesOf(file) {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-    const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer(), password: $('pw').value, isEvalSupported: false }).promise;
-    const lines = [];
-    for (let p = 1; p <= doc.numPages; p++) {
-      const content = await (await doc.getPage(p)).getTextContent();
-      const items = content.items.filter(i => i.str.trim())
-        .map(i => ({ x: i.transform[4], y: i.transform[5], w: i.width, t: i.str }))
-        .sort((a, b) => b.y - a.y);
-      let row = [];
-      const flush = () => { if (row.length) lines.push(row.sort((a, b) => a.x - b.x).map(({ x, w, t }) => ({ x, w, t }))); row = []; };
-      items.forEach(i => { if (row.length && Math.abs(row[0].y - i.y) > 3) flush(); row.push(i); });
-      flush();
-    }
-    return lines;
-  }
-
-  function preview(list) {
-    proposals = list; inputs = [];
-    $('preview').textContent = '';
-    $('read').disabled = false;
-    $('save').hidden = !list.length;
-    if (!list.length) return say('No payments in that month.');
-    say(list.length + ' payments found. Highlighted rows go to NeedsReview.');
-    const t = document.createElement('table');
-    const head = t.insertRow();
-    ['Save', 'Date', 'Narration', 'Category', 'Amount', 'Remarks'].forEach(h => head.appendChild(document.createElement('th')).textContent = h);
-    list.forEach(p => {
-      const tr = t.insertRow();
-      if (p.review) tr.className = 'review';
-      const tick = Object.assign(document.createElement('input'), { type: 'checkbox', checked: !p.saved, disabled: p.saved });
-      const cat = Object.assign(document.createElement('input'), { type: 'text', value: p.category });
-      cat.setAttribute('list', 'cats');
-      const note = Object.assign(document.createElement('input'), { type: 'text', value: p.saved ? 'Already saved' : p.remarks });
-      [tick, p.date, p.vendor, cat, '₹' + p.amount.toLocaleString('en-IN'), note].forEach(v => tr.insertCell().append(v));
-      inputs.push({ tick, cat, note });
-    });
-    $('preview').append(t);
-  }
-
+  $('upload').hidden = false;
   $('read').onclick = async () => {
     if (!$('month').value || !$('file').files[0]) return say('Pick the month and the PDF.');
     $('read').disabled = true; say('Reading...');
     try {
-      run('readStatement', preview, await linesOf($('file').files[0]), $('month').value);
+      run('readStatement', show, await linesOf($('file').files[0]), $('month').value);
     } catch (e) {
       $('read').disabled = false;
       say(e.name === 'PasswordException' ? 'Wrong or missing PDF password.' : 'Could not read this PDF: ' + e.message);
     }
   };
-
-  $('save').onclick = () => {
-    $('save').disabled = true;
-    const rows = proposals.map((p, i) => ({ ...p, category: inputs[i].cat.value, remarks: inputs[i].note.value }))
-      .filter((p, i) => inputs[i].tick.checked);
-    run('saveStatementRows', t => { say(t); $('save').disabled = false; $('save').hidden = true; }, rows);
-  };
 }
 </script>
+<? if (mode === 'pdf') { ?>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<? } ?>
 </body>
 </html>
