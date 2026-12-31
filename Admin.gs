@@ -7,7 +7,7 @@ function showAddExpense() { showAdmin_('add', 'Add expense'); }
 function showUploadPdf() { showAdmin_('pdf', 'Upload statement PDF'); }
 
 function showAdmin_(mode, title) {
-  const t = HtmlService.createTemplateFromFile('Admin');
+  const t = HtmlService.createTemplateFromFile('AdminForm');
   t.mode = mode;
   t.categories = CATEGORIES.map(function (c) { return c[0]; }).concat('Other');
   SpreadsheetApp.getUi().showModalDialog(t.evaluate().setWidth(900).setHeight(600), title);

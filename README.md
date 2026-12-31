@@ -31,7 +31,7 @@
 - After editing code, use Deploy > Manage deployments > Edit > New version.
 
 ## Admin screens (Sheet editors only)
-Add `Admin.gs` (script) and `Admin.html` (HTML file named `Admin`), save and reload the Sheet.
+Add `Admin.gs` (script) and `AdminForm.html` (HTML file named `AdminForm`), save and reload the Sheet.
 - **Society > Add expense**: manual entry with admin-only remarks.
 - **Society > Upload statement PDF**: pick a month and an HDFC statement. Money-out rows are listed
   for review; doubtful ones go to NeedsReview with a remark. The PDF password stays in the browser.
