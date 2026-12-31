@@ -7,12 +7,15 @@ const SHEETS = {
   Settings: ['Key', 'Value']
 };
 const CATEGORIES = [
-  ['Electricity', /electric|power|tsspdcl|tgspdcl|bescom/i],
-  ['Water', /water|tanker|hmwssb/i],
-  ['Security', /security|guard|watchman/i],
-  ['Housekeeping', /housekeeping|clean|garbage|sweep/i],
-  ['Lift', /\blift\b|elevator/i],
-  ['Repairs', /repair|plumb|electrician|paint|motor/i]
+  ['Watchman salary', /watchman|security|guard/i],
+  ['Trash van', /trash|garbage/i],
+  ['Lift', /\blift\b|elevator|knr/i],
+  ['Repairs', /repair|plumb|electrician|paint|tiles|motor|pipe/i],
+  ['Current bill', /electric|power|tsspdcl|tgspdcl|bescom|current bill/i],
+  ['Water tanker', /tanker/i],
+  ['Water bill', /water|hmwssb/i],
+  ['Diesel', /diesel/i],
+  ['Cleaning', /housekeeping|clean|sweep|broom|phenol|bleach/i]
 ];
 
 /** Run once from the editor. Safe to run again. */
@@ -50,6 +53,7 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('Society')
     .addItem('Import emails now', 'importExpenses')
     .addItem('Approve selected review row', 'approveReviewRow')
+    .addItem('Tidy up sheet formatting', 'formatSheets')
     .addToUi();
 }
 
@@ -152,65 +156,83 @@ function doGet() {
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
-/** Read-only data for one month, or a whole year when period is 'yyyy'. */
-function getData(period) {
+/** Read-only data for one calendar year. */
+function getData(year) {
   const now = monthKey_(new Date());
-  period = /^\d{4}(-(0[1-9]|1[0-2]))?$/.test(period) ? period : now;
-  const first = period.length === 4 ? period + '-01' : period;
-  let last = period.length === 4 ? period + '-12' : period;
-  if (last > now) last = now;
-
+  year = /^\d{4}$/.test(year) ? year : now.slice(0, 4);
   const months = [];
-  for (let k = first; k <= last; ) {
-    months.push(k);
-    const y = Number(k.slice(0, 4)), mo = Number(k.slice(5));
-    k = mo === 12 ? (y + 1) + '-01' : y + '-' + ('0' + (mo + 1)).slice(-2);
+  for (let i = 1; i <= 12; i++) {
+    const k = year + '-' + ('0' + i).slice(-2);
+    if (k <= now) months.push(k);
   }
-  const inRange = function (k) { return k >= first && k <= last; };
+  const last = months.length ? months[months.length - 1] : now;
+
+  const settings = {};
+  rows_('Settings').forEach(function (r) { settings[r[0]] = r[1]; });
+  // Money before this month is already inside the opening balance.
+  const start = settings['Balance start month'] ? monthKey_(settings['Balance start month']) : '2027-01';
 
   const flats = {};
   rows_('Flats').forEach(function (r) {
     const flat = String(r[0]).trim();
     if (!flat) return;
     const from = monthKey_(r[2]) || '0000-00', to = monthKey_(r[3]) || '9999-99';
+    flats[flat] = flats[flat] || { flat: flat, billed: {}, paid: {} };
     months.forEach(function (k) {
-      if (k < from || k > to) return;
-      flats[flat] = flats[flat] || { flat: flat, billed: 0, paid: 0 };
-      flats[flat].billed += Number(r[1]) || 0;
+      if (k >= from && k <= to) flats[flat].billed[k] = Number(r[1]) || 0;
     });
   });
 
-  const opening = rows_('Settings').filter(function (r) { return r[0] === 'Opening balance'; })[0];
-  let balance = opening ? Number(opening[1]) || 0 : 0;
+  let balance = Number(settings['Opening balance']) || 0;
   let collected = 0, spent = 0;
 
   rows_('Payments').forEach(function (r) {
-    const k = monthKey_(r[0]), amt = Number(r[2]) || 0, flat = String(r[1]).trim();
+    const k = monthKey_(r[0]), amt = Number(r[2]) || 0, flat = flats[String(r[1]).trim()];
     if (!k) return;
-    if (k <= last) balance += amt;
-    if (inRange(k)) {
+    const received = r[3] ? monthKey_(r[3]).slice(0, 7) : k;
+    if (received >= start && received <= last) balance += amt;
+    if (months.indexOf(k) > -1) {
       collected += amt;
-      if (flats[flat]) flats[flat].paid += amt;
+      if (flat) flat.paid[k] = (flat.paid[k] || 0) + amt;
     }
   });
 
   const expenses = [];
   rows_('Expenses').forEach(function (r) {
     if (!r[0]) return;
-    const k = monthKey_(r[0]), amt = Number(r[3]) || 0;
-    if (k <= last) balance -= amt;
-    if (inRange(k)) {
+    const k = monthKey_(r[0]).slice(0, 7), amt = Number(r[3]) || 0;
+    if (k >= start && k <= last) balance -= amt;
+    if (months.indexOf(k) > -1) {
       spent += amt;
-      expenses.push({ date: dateText_(r[0]), vendor: String(r[1]), category: String(r[2]), amount: amt });
+      expenses.push({ date: dateText_(r[0]), month: k, vendor: String(r[1]), category: String(r[2]) || 'Other', amount: amt });
     }
   });
   expenses.sort(function (a, b) { return b.date.localeCompare(a.date); });
 
   return {
-    period: period, currentMonth: now, collected: collected, spent: spent, balance: balance,
+    year: year, months: months, collected: collected, spent: spent, balance: balance,
     flats: Object.keys(flats).sort().map(function (f) { return flats[f]; }),
     expenses: expenses
   };
+}
+
+/** Header colours, column widths and rupee formats. Changes appearance only. */
+function formatSheets() {
+  const ss = SpreadsheetApp.getActive();
+  const money = { Flats: 'B', Payments: 'C', Expenses: 'D', NeedsReview: 'D' };
+  Object.keys(SHEETS).forEach(function (name) {
+    const sh = ss.getSheetByName(name);
+    if (!sh) return;
+    const cols = SHEETS[name].length;
+    sh.getRange(1, 1, 1, cols).setBackground('#1f4e5f').setFontColor('#ffffff').setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.setColumnWidths(1, cols, 150);
+    sh.getBandings().forEach(function (b) { b.remove(); });
+    sh.getRange(1, 1, sh.getMaxRows(), cols).applyRowBanding(SpreadsheetApp.BandingTheme.LIGHT_GREY, true, false);
+    sh.getRange(1, 1, 1, cols).setBackground('#1f4e5f');
+    if (money[name]) sh.getRange(money[name] + '2:' + money[name]).setNumberFormat('₹#,##0');
+    if (name === 'Expenses' || name === 'NeedsReview') sh.getRange('A2:A').setNumberFormat('dd-mmm-yyyy');
+  });
 }
 
 function dateText_(v) {

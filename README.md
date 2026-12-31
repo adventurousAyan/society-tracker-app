@@ -12,6 +12,9 @@
 6. In Gmail, create a filter that applies the label `society-expense` to payment emails.
 7. Reload the Sheet and use Society > Import emails now.
    For older mail, run `importAllHistory` in the editor.
+   Expenses before the balance start month (2027-01, or a `Balance start month` row in Settings)
+   show as history and do not change the balance.
+   Then run Society > Tidy up sheet formatting.
 8. Deploy > New deployment > Web app. Execute as **Me**, access **Anyone**. Share the link.
 
 ## Monthly use

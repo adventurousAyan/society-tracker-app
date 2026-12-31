@@ -2,39 +2,108 @@
 <html>
 <head>
 <style>
-body{font-family:system-ui,sans-serif;max-width:720px;margin:0 auto;padding:16px;color:#1c2330}
-.cards{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
-.card{flex:1;min-width:130px;border:1px solid #dde1e7;border-radius:8px;padding:10px}
-.card b{display:block;font-size:1.3rem}
-table{width:100%;border-collapse:collapse;margin-bottom:20px;font-size:.92rem}
-th,td{text-align:left;padding:6px;border-bottom:1px solid #eee}
-select{font-size:1rem;padding:6px;margin-right:6px}
+:root{--brand:#1f4e5f;--line:#e3e8ec}
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;margin:0;background:#f4f6f8;color:#1c2330}
+header{background:var(--brand);color:#fff;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+header h1{font-size:1.15rem;margin:0}
+main{max-width:1100px;margin:0 auto;padding:16px}
+select{font-size:1rem;padding:6px;border-radius:6px;border:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.card{background:#fff;border-radius:10px;padding:12px;border-left:4px solid var(--brand)}
+.card b{display:block;font-size:1.35rem}
+nav{margin:16px 0 10px;display:flex;gap:8px}
+nav button{border:1px solid var(--brand);background:#fff;color:var(--brand);border-radius:20px;padding:8px 16px;font-size:.95rem}
+nav button.on{background:var(--brand);color:#fff}
+h2{font-size:1rem;margin:16px 0 6px}
+.scroll{overflow-x:auto;background:#fff;border-radius:10px;border:1px solid var(--line)}
+table{border-collapse:collapse;width:100%;font-size:.88rem;white-space:nowrap}
+th{background:#e7eef1;text-align:left}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{position:sticky;left:0;background:#fff;font-weight:600}
+th:first-child{background:#e7eef1}
+tr.total td{font-weight:700;border-top:2px solid var(--brand)}
+.paid,.part,.due{display:inline-block;padding:2px 8px;border-radius:10px;font-size:.8rem}
+.paid{background:#dcf2e3;color:#17633a}.part{background:#fff0d1;color:#7a5200}.due{background:#fde2e1;color:#9b1c1c}
+[hidden]{display:none}
 </style>
 </head>
 <body>
-<h2>Society Maintenance</h2>
-<select id="year"></select><select id="month"></select>
+<header><h1>Society Maintenance</h1><select id="year"></select></header>
+<main>
 <div id="status">Loading...</div>
 <div class="cards" id="cards"></div>
-<h3>Flats</h3><table id="flats"></table>
-<h3>Expenses</h3><table id="expenses"></table>
+<nav><button id="bm" class="on">Monthly maintenance</button><button id="be">Expenses</button></nav>
+<section id="maint"></section>
+<section id="exp" hidden></section>
+</main>
 <script>
 const $ = id => document.getElementById(id);
 const money = n => '₹' + Number(n).toLocaleString('en-IN');
-const names = ['Whole year','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-const now = new Date();
-for (let y = now.getFullYear(); y >= now.getFullYear() - 6; y--) $('year').add(new Option(y, y));
-names.forEach((n, i) => $('month').add(new Option(n, i ? '-' + String(i).padStart(2, '0') : '')));
-$('month').selectedIndex = now.getMonth() + 1;
+const label = k => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(k.slice(5)) - 1] + ' ' + k.slice(2, 4);
+const thisYear = new Date().getFullYear();
+for (let y = thisYear; y >= thisYear - 6; y--) $('year').add(new Option(y, y));
 
 // textContent keeps email-derived text from being run as HTML
-function table(id, head, rows) {
-  const t = $(id);
-  t.textContent = '';
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+function section(parent, title, head, rows, totalLast) {
+  const box = el('div', undefined, 'scroll'), t = el('table');
   [head, ...rows].forEach((r, i) => {
-    const tr = t.insertRow();
-    r.forEach(v => { const c = document.createElement(i ? 'td' : 'th'); c.textContent = v; tr.appendChild(c); });
+    const tr = el('tr', undefined, totalLast && i === rows.length ? 'total' : '');
+    r.forEach(v => {
+      const c = el(i ? 'td' : 'th');
+      if (v instanceof Node) c.append(v); else c.textContent = v;
+      tr.append(c);
+    });
+    t.append(tr);
   });
+  box.append(t);
+  parent.append(el('h2', title), box);
+}
+
+function cell(f, k) {
+  const fee = f.billed[k], paid = f.paid[k] || 0;
+  if (fee === undefined) return '-';
+  if (paid >= fee) return el('span', 'Paid', 'paid');
+  if (paid > 0) return el('span', money(fee - paid) + ' left', 'part');
+  return el('span', 'Pending', 'due');
+}
+
+const dueOf = f => Object.keys(f.billed).reduce((s, k) => s + Math.max(f.billed[k] - (f.paid[k] || 0), 0), 0);
+
+function show(d) {
+  $('status').textContent = '';
+  ['cards', 'maint', 'exp'].forEach(id => $(id).textContent = '');
+  const months = d.months.slice().reverse(); // latest first, like the old sheet
+  [['Collected ' + d.year, d.collected], ['Spent ' + d.year, d.spent],
+   ['Pending dues', d.flats.reduce((s, f) => s + dueOf(f), 0)], ['Closing balance', d.balance]].forEach(([name, v]) => {
+    const c = el('div', name, 'card');
+    c.append(el('b', money(v)));
+    $('cards').append(c);
+  });
+
+  const blocks = [...new Set(d.flats.map(f => f.flat.split('-')[0]))];
+  blocks.forEach(b => section($('maint'), b + ' Block', ['Flat', ...months.map(label), 'Due'],
+    d.flats.filter(f => f.flat.split('-')[0] === b).map(f => [f.flat, ...months.map(k => cell(f, k)), money(dueOf(f))])));
+
+  if (!d.expenses.length) { $('exp').append(el('p', 'No expenses recorded for ' + d.year + '.')); return; }
+  const sum = list => list.reduce((s, e) => s + e.amount, 0);
+  const amt = list => list.length ? money(sum(list)) : '-';
+  const cats = [...new Set(d.expenses.map(e => e.category))].sort();
+  const rows = cats.map(c => {
+    const list = d.expenses.filter(e => e.category === c);
+    return [c, ...months.map(k => amt(list.filter(e => e.month === k))), amt(list)];
+  });
+  rows.push(['Total', ...months.map(k => amt(d.expenses.filter(e => e.month === k))), money(d.spent)]);
+  section($('exp'), 'Month by month', ['Expense', ...months.map(label), 'Year'], rows, true);
+  section($('exp'), 'All payments', ['Date', 'Paid to', 'Category', 'Amount'],
+    d.expenses.map(e => [e.date, e.vendor, e.category, money(e.amount)]));
 }
 
 let latest = 0;
@@ -44,26 +113,15 @@ function load() {
   google.script.run
     .withSuccessHandler(d => { if (mine === latest) show(d); })
     .withFailureHandler(e => { $('status').textContent = 'Could not load: ' + e.message; })
-    .getData($('year').value + $('month').value);
+    .getData($('year').value);
 }
-
-function show(d) {
-  $('status').textContent = '';
-  $('cards').textContent = '';
-  [['Collected', d.collected], ['Spent', d.spent], ['Closing balance', d.balance]].forEach(([label, v]) => {
-    const el = document.createElement('div');
-    el.className = 'card';
-    el.append(label, Object.assign(document.createElement('b'), { textContent: money(v) }));
-    $('cards').append(el);
-  });
-  table('flats', ['Flat', 'Billed', 'Paid', 'Due'], d.flats.map(f => {
-    const due = f.billed - f.paid;
-    return [f.flat, money(f.billed), money(f.paid), due > 0 ? money(due) : due < 0 ? money(-due) + ' advance' : 'Clear'];
-  }));
-  table('expenses', ['Date', 'Vendor', 'Category', 'Amount'], d.expenses.map(e => [e.date, e.vendor, e.category, money(e.amount)]));
+function tab(exp) {
+  $('maint').hidden = exp; $('exp').hidden = !exp;
+  $('be').className = exp ? 'on' : ''; $('bm').className = exp ? '' : 'on';
 }
-
-$('year').onchange = $('month').onchange = load;
+$('bm').onclick = () => tab(false);
+$('be').onclick = () => tab(true);
+$('year').onchange = load;
 load();
 </script>
 </body>
