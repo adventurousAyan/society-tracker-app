@@ -84,6 +84,10 @@ function importQuery_(query) {
           if (seen[id]) return;
           seen[id] = true;
           const p = parseExpense(m.getSubject(), m.getPlainBody(), m.getFrom());
+          if (!p.reason && rows_('Expenses').some(function (r) {
+            return (r[4] === 'Manual' || r[4] === 'PDF') && Number(r[3]) === p.amount &&
+              Math.abs(new Date(r[0]).getTime() - m.getDate().getTime()) < 1.6 * 86400000;
+          })) p.reason = 'Possibly already entered (same amount and date)';
           if (p.reason) {
             review.appendRow([m.getDate(), p.vendor, p.category, p.amount, safe_(m.getSubject()), id, p.reason]);
           } else {
