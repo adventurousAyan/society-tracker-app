@@ -10,6 +10,10 @@ button:disabled{opacity:.5}
 table{border-collapse:collapse;width:100%;margin-top:10px}
 th,td{border-bottom:1px solid #e3e8ec;padding:4px;text-align:left;vertical-align:top}
 tr.check{background:#fff6e0}
+tr.bad{background:#fde2e1}
+.error{color:#9b1c1c;font-weight:600;margin-top:4px}
+.months{display:flex;flex-direction:column;gap:3px;align-items:flex-start}
+.months small{color:#667}
 button.small{padding:4px 10px;margin:0;font-size:12px;white-space:nowrap}
 td.split{padding:0 4px}
 .part{display:flex;gap:6px;margin:3px 0 3px 40px;flex-wrap:wrap}
@@ -30,14 +34,14 @@ td.split{padding:0 4px}
   <label class="exp">Paid to <input type="text" id="vendor"></label>
   <label class="exp">Category (pick or type a new one) <input list="cats" id="category"></label>
   <label class="mnt wat">Flat <input type="text" id="flat" list="flats" placeholder="A-101"></label>
-  <label class="mnt wat chg">For month <input type="month" id="forMonth"></label>
+  <label class="mnt wat chg">For month <select id="forMonth"></select></label>
   <label>Amount (₹, per flat for a water charge) <input type="number" id="amount" min="1" step="0.01" required></label>
   <label class="exp mnt wat">Remarks (admins only) <input type="text" id="remarks" size="50"></label>
   <button id="go">Save</button>
 </form>
 
 <div id="upload" hidden>
-  <label>Month <input type="month" id="month"></label>
+  <label>Month <select id="month"></select></label>
   <label>Statement PDF <input type="file" id="file" accept="application/pdf"></label>
   <label>PDF password, if any (stays in your browser) <input type="password" id="pw" autocomplete="off"></label>
   <button id="read">Read PDF</button>
@@ -56,6 +60,58 @@ const run = (name, ok, ...args) => google.script.run.withSuccessHandler(ok)
   .withFailureHandler(e => { say(e.message); document.querySelectorAll('button').forEach(b => b.disabled = false); })[name](...args);
 
 let rows = [], inputs = [];
+
+// Dropdowns, because not every browser has a month picker
+const NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const key = (y, m) => { const d = new Date(y, m, 1); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2); };
+const shift = (month, n) => key(Number(month.slice(0, 4)), Number(month.slice(5)) - 1 + n);
+const now = new Date(), thisMonth = key(now.getFullYear(), now.getMonth());
+
+function monthOptions(select, value, blank) {
+  select.textContent = '';
+  if (blank !== undefined) select.add(new Option(blank, ''));
+  const list = [];
+  for (let m = (now.getFullYear() + 1) + '-12'; m >= (now.getFullYear() - 3) + '-01'; m = shift(m, -1)) list.push(m);
+  if (value && list.indexOf(value) < 0) list.push(value);
+  list.forEach(m => select.add(new Option(NAMES[Number(m.slice(5)) - 1] + ' ' + m.slice(0, 4), m)));
+  select.value = value || (blank !== undefined ? '' : thisMonth);
+}
+
+// One dropdown per month. .value reads and writes "2026-09, 2026-10", as the server expects.
+function monthPicker(text, needed) {
+  const box = make('div', { className: 'months' });
+  const list = String(text || '').split(',').map(m => m.trim()).filter(Boolean);
+  if (needed && !list.length) list.push('');
+  let off = false;
+  const changed = () => { draw(); box.dispatchEvent(new Event('change')); };
+  function draw() {
+    box.textContent = '';
+    list.forEach((month, i) => {
+      const s = make('select', { disabled: off });
+      monthOptions(s, month, month ? undefined : 'Pick month');
+      s.onchange = () => {
+        list[i] = s.value;
+        // the months after the first follow on from it
+        if (!i && s.value) for (let j = 1; j < list.length; j++) list[j] = shift(s.value, j);
+        draw();
+      };
+      box.append(s);
+    });
+    if (!list.length) box.append(make('small', { textContent: 'Oldest unpaid' }));
+    const more = make('button', { type: 'button', className: 'small', textContent: '+ month', disabled: off });
+    more.onclick = () => { const last = list[list.length - 1]; list.push(last ? shift(last, 1) : thisMonth); changed(); };
+    box.append(more);
+    if (list.length > (needed ? 1 : 0)) {
+      const less = make('button', { type: 'button', className: 'small', textContent: '− month', disabled: off });
+      less.onclick = () => { list.pop(); changed(); };
+      box.append(less);
+    }
+  }
+  Object.defineProperty(box, 'value', { get: () => list.filter(Boolean).join(', ') });
+  Object.defineProperty(box, 'disabled', { set: v => { off = v; draw(); } });
+  draw();
+  return box;
+}
 
 // Fields that do not apply to the chosen type are hidden
 function fit(i) {
@@ -81,7 +137,7 @@ function show(result) {
   if (!rows.length) return say(MODE === 'review' ? 'Nothing waiting for review.' : 'No transactions in that month.');
   say(rows.filter(r => !r.sure && !r.saved).length + ' of ' + rows.length + ' rows need your check.');
   const t = make('table'), head = t.insertRow();
-  ['Save', 'Date', 'Narration', 'Amount', 'Type', 'Flat', 'Months (yyyy-mm)', 'Water ₹', 'Water for', 'Category', 'Split'].forEach(h => head.append(make('th', { textContent: h })));
+  ['Save', 'Date', 'Narration', 'Amount', 'Type', 'Flat', 'Months', 'Water ₹', 'Water for', 'Category', 'Split'].forEach(h => head.append(make('th', { textContent: h })));
   rows.forEach((r, i) => {
     // a saved row shows what is filed, not a fresh suggestion
     if (r.current) Object.assign(r, r.current);
@@ -93,7 +149,7 @@ function show(result) {
     (r.debit ? ['Expense', 'Ignore'] : ['Maintenance', 'Water', 'Other income', 'Ignore']).forEach(v => type.add(new Option(v, v)));
     type.value = r.type;
     const box = (value, size) => make('input', { type: 'text', value, size });
-    const flat = box(r.flat, 6), months = box(r.months, 14), water = box(r.water, 5), waterFor = box(r.waterFor, 9), category = box(r.category, 16);
+    const flat = box(r.flat, 6), months = monthPicker(r.months, true), water = box(r.water, 5), waterFor = monthPicker(r.waterFor, false), category = box(r.category, 16);
     category.setAttribute('list', 'cats');
     flat.setAttribute('list', 'flats');
     // owner / tenant of the chosen flat, to check it is the right one
@@ -161,14 +217,40 @@ function show(result) {
   $('preview').append(t);
 }
 
+// Marks each row the server refused, with what to change
+function showErrors(errors) {
+  let first = null;
+  errors.forEach(e => {
+    const i = rows.findIndex(r => r.key === e.key);
+    if (i < 0) return;
+    const tr = inputs[i].tick.closest('tr');
+    tr.classList.add('bad');
+    const line = make('div', { className: 'error', textContent: e.message });
+    tr.querySelector('.narr').append(line);
+    const clear = () => { tr.classList.remove('bad'); line.remove(); };
+    [tr, tr.nextElementSibling].forEach(part => ['change', 'input', 'click'].forEach(type =>
+      part.addEventListener(type, ev => { if (ev.target.closest("select,input,button")) clear(); })));
+    first = first || tr;
+  });
+  say('Nothing saved. Fix the ' + errors.length + ' row(s) marked in red, then Save all again.');
+  if (first) first.scrollIntoView({ block: 'center' });
+}
+
 $('save').onclick = () => {
   $('save').disabled = true;
+  document.querySelectorAll('.error').forEach(e => e.remove());
+  document.querySelectorAll('tr.bad').forEach(e => e.classList.remove('bad'));
   const out = rows.map((r, i) => ({ ...r, tick: inputs[i].tick.checked, type: inputs[i].type.value, flat: inputs[i].flat.value,
     months: inputs[i].months.value, water: inputs[i].water.value, waterFor: inputs[i].waterFor.value, category: inputs[i].category.value,
     override: inputs[i].override.checked,
     parts: inputs[i].parts.map(p => ({ amount: p.amount.value, category: p.name.value, note: p.note.value })) }))
     .filter(r => !r.saved || (r.override && r.tick));
-  run('saveRows', t => { say(t); $('save').disabled = false; $('save').hidden = true; }, out);
+  run('saveRows', t => {
+    $('save').disabled = false;
+    if (t.errors) return showErrors(t.errors);
+    say(t);
+    $('save').hidden = true;
+  }, out);
 };
 
 async function linesOf(file) {
@@ -190,9 +272,11 @@ async function linesOf(file) {
 
 if (MODE === 'add') {
   $('add').hidden = false;
+  monthOptions($('forMonth'), '', 'Pick month');
   const swap = () => {
     const c = { Expense: 'exp', Maintenance: 'mnt', Water: 'wat', 'Water charge': 'chg' }[$('kind').value];
     document.querySelectorAll('.exp,.mnt,.wat,.chg').forEach(l => l.hidden = !l.classList.contains(c));
+    $('forMonth').options[0].text = c === 'wat' ? 'Oldest unpaid' : 'Pick month';
   };
   $('kind').onchange = swap; swap();
   $('add').onsubmit = e => {
@@ -208,6 +292,8 @@ if (MODE === 'add') {
   run('readReview', show);
 } else {
   $('upload').hidden = false;
+  // statements are usually uploaded for the month just ended
+  monthOptions($('month'), shift(thisMonth, -1));
   $('read').onclick = async () => {
     if (!$('month').value || !$('file').files[0]) return say('Pick the month and the PDF.');
     $('read').disabled = true; say('Reading...');

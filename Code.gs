@@ -29,6 +29,7 @@ function setup() {
     if (name === 'Flats') seedFlats_(sh);
     if (name === 'Settings') sh.appendRow(['Opening balance', 0]);
   });
+  makeHelp_();
   turnOffGmailImport();
 }
 
@@ -49,6 +50,7 @@ function onOpen() {
     .addItem('Review pending', 'showReview')
     .addItem('Add cash entry', 'showAddEntry')
     .addItem('Tidy up sheet formatting', 'formatSheets')
+    .addItem('Help', 'showHelp')
     .addToUi();
 }
 
@@ -86,7 +88,7 @@ function monthKey_(v) {
 
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle('Society Maintenance')
+    .setTitle('Sunyuga Society Maintenance')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
@@ -185,9 +187,12 @@ function getData(year) {
   const state = waterState_();
   const waterMonths = Object.keys(state.charges).sort(); // every year, so old dues stay visible
   const waterFlats = Object.keys(flats).sort().map(function (f) {
-    const billed = {};
-    waterMonths.forEach(function (m) { billed[m] = state.charges[m]; });
-    return { flat: f, billed: billed, paid: state.paid[f] || {}, receipts: state.receipts[f] || {} };
+    const billed = {}, vacant = {};
+    waterMonths.forEach(function (m) {
+      billed[m] = waterCharge_(state, f, m);
+      if (isVacant_(state, f, m)) vacant[m] = true;
+    });
+    return { flat: f, billed: billed, vacant: vacant, paid: state.paid[f] || {}, receipts: state.receipts[f] || {} };
   });
 
   // the chosen year only. Narrations hold names, so they are not sent.
@@ -206,7 +211,7 @@ function getData(year) {
 
   return {
     otherIncome: otherIncome,
-    waterMonths: waterMonths, waterFlats: waterFlats, now: now,
+    waterMonths: waterMonths, waterCharges: state.charges, waterFlats: waterFlats, now: now,
     year: year, months: months, water: water, collected: collected, spent: spent, balance: balance,
     flats: Object.keys(flats).sort().map(function (f) { return flats[f]; }),
     expenses: expenses
@@ -237,4 +242,59 @@ function dateText_(v) {
     return Utilities.formatDate(v, SpreadsheetApp.getActive().getSpreadsheetTimeZone(), 'yyyy-MM-dd');
   }
   return String(v);
+}
+
+const HELP = [
+  ['Each month', ''],
+  ['1. Download the statement', 'Download the society account statement for the month as a PDF.'],
+  ['2. Water charge', 'Society > Add cash entry > Water charge: enter the amount per flat for the bill month.'],
+  ['3. Upload', 'Society > Upload statement PDF: pick the month and the file, then Read PDF.'],
+  ['4. Check', 'Look at the highlighted rows first: flat, type, months and category.'],
+  ['5. Save', 'Save all. A row marked red says what to change. Unticked rows wait in Review pending.'],
+  ['6. Cash', 'Society > Add cash entry for anything paid or received in cash.'],
+  ['', ''],
+  ['Fixing things', ''],
+  ['A statement row was saved wrongly', 'Upload the same statement again, tick Override under that row, correct it and Save all.'],
+  ['A cash entry was saved wrongly', 'Edit or delete its row in the Payments, Water or Expenses tab.'],
+  ['New owner or tenant', 'Change the names in the Residents tab.'],
+  ['A flat is vacant', 'Vacant tab: flat, from month, and to month (blank while still empty). Stops the water charge only.'],
+  ['The monthly fee changes', 'Flats tab: put a To month on the old row and add a new row from the next month.'],
+  ['', ''],
+  ['Handing over to a new admin', ''],
+  ['Access', 'Share this sheet with them as Editor. They need a computer: the Society menu does not work in the phone app.'],
+  ['Ownership', 'Keep the sheet and the app under the society account, not a personal one.'],
+  ['Passwords', 'Never write passwords or PINs in this sheet. Hand them over in person.'],
+  ['Who holds the society account', ''],
+  ['Resident link', ''],
+  ['', ''],
+  ['Updating the app', 'Replace the files in Extensions > Apps Script and save. Then Deploy > Manage deployments > Edit > New version > Deploy.'],
+  ['', ''],
+  ['What the tabs hold', ''],
+  ['Flats', 'Monthly fee for each flat and the months it applies to.'],
+  ['Payments, Water', 'Maintenance and water received.'],
+  ['Water charges', 'Water amount per flat for each bill month.'],
+  ['Expenses, Other', 'Money spent, and other money received.'],
+  ['Review', 'Statement rows waiting for a decision.'],
+  ['Settings', 'Opening balance and the month the balance starts from.']
+];
+
+/** Creates the Help tab once. It is never overwritten, so admins can add their own notes. */
+function makeHelp_() {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName('Help');
+  if (sh) return sh;
+  sh = ss.insertSheet('Help', 0);
+  sh.getRange(1, 1, HELP.length, 2).setValues(HELP).setWrap(true).setVerticalAlignment('top');
+  sh.setColumnWidth(1, 260);
+  sh.setColumnWidth(2, 640);
+  HELP.forEach(function (row, i) {
+    if (row[0] && !row[1] && !/holds|link/.test(row[0])) {
+      sh.getRange(i + 1, 1, 1, 2).setBackground('#1f4e5f').setFontColor('#ffffff').setFontWeight('bold');
+    }
+  });
+  return sh;
+}
+
+function showHelp() {
+  SpreadsheetApp.getActive().setActiveSheet(makeHelp_());
 }

@@ -16,6 +16,9 @@ The web app is open to anyone with the link. Bank narrations, which hold names a
 - **Review pending**: finish the waiting rows.
 - **Add cash entry**: cash received or spent, and the monthly water charge per flat.
 - **Tidy up sheet formatting**.
+- **Help**: creates a tab with the monthly steps and handover notes.
+
+**Vacant flats:** add a row in the `Vacant` tab (flat, from month, to month; leave the last blank while it is still empty). No water is charged for those months. Maintenance is unaffected.
 
 A payment clears the oldest unpaid water month unless the admin changes **Water for**.
 

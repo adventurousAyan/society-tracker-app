@@ -22,7 +22,9 @@ const EXTRA_TABS = {
   Other: ['Date', 'Type', 'Amount', 'Narration', 'Category', 'Key', 'Flat'],
   Water: ['Month received (yyyy-mm)', 'Flat', 'Amount', 'Paid on', 'Note', 'Key', 'For month (yyyy-mm)'],
   'Water charges': ['Month (yyyy-mm)', 'Amount per flat'],
-  Residents: ['Flat', 'Owner', 'Tenant']
+  Residents: ['Flat', 'Owner', 'Tenant'],
+  // months a flat stood empty: no water is charged for them
+  Vacant: ['Flat', 'From month (yyyy-mm)', 'To month (blank = still vacant)']
 };
 const FIRST_CHARGES = [['2026-05', 383], ['2026-06', 1436], ['2026-07', 511], ['2026-08', 157]];
 
@@ -33,6 +35,7 @@ function ensureTabs_() {
     const sh = ss.insertSheet(name);
     sh.appendRow(EXTRA_TABS[name]);
     if (name === 'Water') sh.getRange('A:A').setNumberFormat('@');
+    if (name === 'Vacant') sh.getRange('B:C').setNumberFormat('@');
     if (name === 'Water charges') {
       sh.getRange('A:A').setNumberFormat('@');
       sh.getRange(2, 1, FIRST_CHARGES.length, 2).setValues(FIRST_CHARGES);
@@ -502,33 +505,14 @@ function saveRows(rows) {
       return (x.override && x.tick) || !keys[x.key] || keys[x.key] === 'Waiting in Review pending';
     });
 
+    // every problem row is reported at once, each with what to change
+    const errors = [];
     fresh.forEach(function (x) {
       if (!x.tick) return;
-      foldLines_(x);
-      const fail = function (why) { throw new Error('Nothing saved. ' + why + ': ' + x.date + ' ' + x.amount); };
-      if (x.type === 'Ignore') return;
-      const parts = x.parts || [], other = partsTotal_(x);
-      if (!parts.every(function (p) { return Number(p.amount) > 0 && String(p.category).trim(); })) {
-        fail('Each added line needs an amount and a category');
-      }
-      if (x.debit || x.type === 'Other income') {
-        if (x.debit && x.type !== 'Expense') fail('Money out must be Expense or Ignore');
-        const main = Math.round((Number(x.amount) - other) * 100) / 100;
-        if (main < 0) fail('Added lines come to more than the amount');
-        // nothing is left for the main line when the added lines cover it all, so it needs no category
-        if (main > 0 && x.debit && !String(x.category).trim()) fail('Choose a category');
-        return;
-      }
-      if (x.type !== 'Maintenance' && x.type !== 'Water') fail('Choose a type for money received');
-      if (!valid[String(x.flat).trim().toUpperCase()]) fail('Choose a valid flat');
-      const water = x.type === 'Water' ? Number(x.amount) - other : Number(x.water) || 0;
-      if (water < 0) fail('Check the water amount');
-      if (!monthList_(x.waterFor || '').every(isMonth_)) fail('Enter Water for as yyyy-mm');
-      if (x.type === 'Water') { if (water <= 0) fail('Added lines leave nothing for water'); return; }
-      const months = monthList_(x.months), maintenance = Number(x.amount) - water - other;
-      if (!months.length || !months.every(isMonth_)) fail('Enter months as yyyy-mm');
-      if (maintenance <= 0 || maintenance > Number(x.fee) * months.length) fail('Check the months, water and added lines');
+      const why = problem_(x, valid);
+      if (why) errors.push({ key: x.key, message: why });
     });
+    if (errors.length) return { errors: errors };
 
     const clean = function (s) { return String(s || '').replace(/^[\s=+\-@]+/, '').slice(0, 250); };
     const review = ss.getSheetByName('Review');
@@ -585,10 +569,48 @@ function saveRows(rows) {
   }
 }
 
+/** What is wrong with a ticked row and how to put it right, or '' if it can be saved. */
+function problem_(x, valid) {
+  try { foldLines_(x); } catch (e) { return e.message; }
+  if (x.type === 'Ignore') return '';
+  const rs = function (n) { return '₹' + Math.round(n * 100) / 100; };
+  const parts = x.parts || [], other = partsTotal_(x), amount = Number(x.amount);
+  if (!parts.every(function (p) { return Number(p.amount) > 0 && String(p.category).trim(); })) {
+    return 'An added line is missing its amount or category. Fill in both, or press Remove.';
+  }
+  if (x.debit || x.type === 'Other income') {
+    if (x.debit && x.type !== 'Expense') return 'Money paid out can only be Expense or Ignore.';
+    const main = Math.round((amount - other) * 100) / 100;
+    if (main < 0) return 'The added lines total ' + rs(other) + ', which is more than ' + rs(amount) + '. Lower them.';
+    // nothing is left for the main line when the added lines cover it all, so it needs no category
+    if (main > 0 && x.debit && !String(x.category).trim()) return 'Choose a category.';
+    return '';
+  }
+  if (x.type !== 'Maintenance' && x.type !== 'Water') return 'Choose Maintenance, Water, Other income or Ignore.';
+  if (!valid[String(x.flat).trim().toUpperCase()]) return 'Choose a flat, such as A-101.';
+  const water = x.type === 'Water' ? amount - other : Number(x.water) || 0;
+  if (water < 0) return x.type === 'Water' ? 'The added lines are more than ' + rs(amount) + '. Lower them.' : 'The water amount cannot be negative.';
+  if (!monthList_(x.waterFor || '').every(isMonth_)) return 'Pick the months under Water for.';
+  if (x.type === 'Water') {
+    return water > 0 ? '' : 'The added lines use up the whole amount. Change the type to Other income, or lower them.';
+  }
+  const months = monthList_(x.months), maintenance = Math.round((amount - water - other) * 100) / 100;
+  if (!months.length || !months.every(isMonth_)) return 'Pick the month this maintenance is for.';
+  if (maintenance <= 0) {
+    return 'Nothing is left for maintenance after water ' + rs(water) + ' and added lines ' + rs(other) + '. Lower them, or change the type to Water.';
+  }
+  const most = Number(x.fee) * months.length;
+  if (maintenance > most) {
+    return rs(maintenance) + ' is more than ' + months.length + ' month(s) at ' + rs(x.fee) + '. Add a month, or put the extra ' +
+      rs(maintenance - most) + ' under Water ₹ or an added line.';
+  }
+  return '';
+}
+
 /** Added lines called Maintenance or Water belong to the main line, not to Other income. */
 function foldLines_(x) {
   if (x.debit || (x.type !== 'Maintenance' && x.type !== 'Water')) return;
-  const stop = function (why) { throw new Error('Nothing saved. ' + why + ': ' + x.date + ' ' + x.amount); };
+  const stop = function (why) { throw new Error(why + '.'); };
   let water = 0, maintenance = 0;
   x.parts = (x.parts || []).filter(function (p) {
     const name = String(p.category).trim();
@@ -614,9 +636,12 @@ function isMonth_(m) { return /^20\d\d-(0[1-9]|1[0-2])$/.test(m); }
 /** Charges per month, and what each flat has paid against each. Rows with no 'For month' clear the oldest first. */
 function waterState_() {
   const ss = SpreadsheetApp.getActive();
-  const state = { charges: {}, paid: {}, receipts: {} };
+  const state = { charges: {}, paid: {}, receipts: {}, vacant: [] };
   if (ss.getSheetByName('Water charges')) rows_('Water charges').forEach(function (r) {
     if (r[0]) state.charges[monthKey_(r[0])] = Number(r[1]) || 0;
+  });
+  if (ss.getSheetByName('Vacant')) rows_('Vacant').forEach(function (r) {
+    if (r[0] && r[1]) state.vacant.push({ flat: String(r[0]).trim().toUpperCase(), from: monthKey_(r[1]), to: monthKey_(r[2]) || '9999-99' });
   });
   const loose = [];
   const add = function (flat, month, amount, r) {
@@ -642,11 +667,20 @@ function waterState_() {
   return state;
 }
 
+function isVacant_(state, flat, month) {
+  return state.vacant.some(function (v) { return v.flat === flat && month >= v.from && month <= v.to; });
+}
+
+/** What a flat owes for a water month before any payment. */
+function waterCharge_(state, flat, month) {
+  return isVacant_(state, flat, month) ? 0 : state.charges[month] || 0;
+}
+
 /** Unpaid water months for a flat, oldest first. */
 function waterDue_(state, flat) {
   state.paid[flat] = state.paid[flat] || {};
   return Object.keys(state.charges).sort().map(function (m) {
-    return { month: m, left: state.charges[m] - (state.paid[flat][m] || 0) };
+    return { month: m, left: waterCharge_(state, flat, m) - (state.paid[flat][m] || 0) };
   }).filter(function (d) { return d.left > 0; });
 }
 
@@ -657,7 +691,7 @@ function addWater_(received, flat, amount, day, note, key, months) {
   const state = waterState_();
   let left = amount;
   months.forEach(function (m, i) {
-    const owed = Math.max((state.charges[m] || 0) - ((state.paid[flat] || {})[m] || 0), 0);
+    const owed = Math.max(waterCharge_(state, flat, m) - ((state.paid[flat] || {})[m] || 0), 0);
     const part = i === months.length - 1 ? left : Math.min(owed, left);
     if (part <= 0) return;
     left -= part;

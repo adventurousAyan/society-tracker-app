@@ -30,11 +30,14 @@ Maintenance tracker for one housing society (30 flats, `A-101` to `A-503` and `B
 | `Other` | Date, Type (Income or Ignored), Amount, Note, Category, Key, Flat |
 | `Review` | Unticked statement rows waiting for a decision |
 | `Residents` | Flat, Owner, Tenant |
+| `Vacant` | Flat, From month, To month (no water charge; maintenance still applies) |
 | `Settings` | Key, Value |
 
 `Key` starts with `pdf:` for statement rows. It marks a row as already saved, and Override replaces every entry that carries it.
 
 ## Gotchas
+- Not every browser has a month picker; admin forms use `monthPicker` and `monthOptions`.
+- `saveRows` returns either a message or `{errors: [{key, message}]}`.
 - Sheets may turn `yyyy-mm` text into dates; read months through `monthKey_`.
 - Apps Script's function dropdown lists only the open file's functions.
 - `tidyFlats_` (run by `import2025`) collapses `Flats` to one row per flat and would lose fee periods. Do not rerun it.
