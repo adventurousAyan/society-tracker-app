@@ -25,6 +25,11 @@ th:first-child{background:#e7eef1}
 tr.total td{font-weight:700;border-top:2px solid var(--brand)}
 .paid,.part,.due{display:inline-block;padding:2px 8px;border-radius:10px;font-size:.8rem}
 .paid{background:#dcf2e3;color:#17633a}.part{background:#fff0d1;color:#7a5200}.due{background:#fde2e1;color:#9b1c1c}
+button.paid,button.part,button.due{border:0;font-family:inherit;cursor:pointer;text-decoration:underline dotted}
+dialog{border:0;border-radius:12px;padding:12px;width:min(340px,92vw)}
+dialog::backdrop{background:rgba(0,0,0,.4)}
+dialog h2{margin:0 12px 8px}
+.close{display:block;margin:10px 12px 0 auto;padding:8px 16px;border-radius:20px;border:1px solid var(--brand);background:#fff;color:var(--brand)}
 [hidden]{display:none}
 .phone{display:none}
 details{background:#fff;border:1px solid var(--line);border-radius:10px;margin-bottom:8px}
@@ -59,6 +64,7 @@ summary span{float:right}
 <section id="exp" hidden></section>
 <section id="other" hidden></section>
 </main>
+<dialog id="receipt"></dialog>
 <script>
 const $ = id => document.getElementById(id);
 const money = n => '₹' + Number(n).toLocaleString('en-IN');
@@ -89,12 +95,40 @@ function section(parent, title, head, rows, totalLast) {
   parent.append(el('h2', title), box);
 }
 
-function cell(f, k) {
+// A water bill raised in one month is paid in the next
+const monthName = k => label(k).slice(0, 3);
+const nextMonth = k => { const m = Number(k.slice(5)); return (Number(k.slice(0, 4)) + (m === 12)) + '-' + ('0' + (m % 12 + 1)).slice(-2); };
+
+function cell(f, k, notDue) {
   const fee = f.billed[k], paid = f.paid[k] || 0;
-  if (fee === undefined) return '-';
-  if (paid >= fee) return el('span', 'Paid', 'paid');
-  if (paid > 0) return el('span', money(fee - paid) + ' left', 'part');
-  return el('span', 'Pending', 'due');
+  if (fee === undefined || (!fee && !paid)) return '-';
+  const text = paid >= fee ? 'Paid' : notDue ? 'Due in ' + monthName(nextMonth(k)) : paid > 0 ? money(fee - paid) + ' left' : 'Pending';
+  const cls = paid >= fee ? 'paid' : notDue || paid > 0 ? 'part' : 'due';
+  const list = f.receipts && f.receipts[k];
+  if (!list) return el('span', text, cls);
+  const b = el('button', text, cls);
+  b.onclick = () => receipt(f.flat + ' · ' + (f.water ? 'Water ' : '') + label(k), list);
+  return b;
+}
+
+const day = s => s ? s.slice(8, 10) + ' ' + label(s.slice(0, 7)).slice(0, 3) + ' ' + s.slice(0, 4) : '';
+
+function receipt(title, list) {
+  const box = $('receipt');
+  box.textContent = '';
+  box.append(el('h2', title));
+  list.forEach(p => {
+    const line = el('div', undefined, 'line');
+    const when = el('div', p.date ? 'Paid on ' + day(p.date) : 'Date not recorded');
+    when.append(el('small', p.how || 'Method not recorded'));
+    if (p.ref) when.append(el('small', 'Ref ' + p.ref));
+    line.append(when, el('b', money(p.amount)));
+    box.append(line);
+  });
+  const close = el('button', 'Close', 'close');
+  close.onclick = () => box.close();
+  box.append(close);
+  box.showModal();
 }
 
 const dueOf = f => Object.keys(f.billed).reduce((s, k) => s + Math.max(f.billed[k] - (f.paid[k] || 0), 0), 0);
@@ -102,9 +136,13 @@ const dueOf = f => Object.keys(f.billed).reduce((s, k) => s + Math.max(f.billed[
 function show(d) {
   $('status').textContent = '';
   ['cards', 'maint', 'water', 'exp', 'other'].forEach(id => $(id).textContent = '');
+  const wm = d.waterMonths.slice().reverse();
+  const raised = k => k >= d.now; // this month's bill is not due yet
+  d.waterFlats.forEach(f => f.water = true);
+  const waterDue = f => Object.keys(f.billed).filter(k => !raised(k)).reduce((s, k) => s + Math.max(f.billed[k] - (f.paid[k] || 0), 0), 0);
   const months = d.months.slice().reverse(); // latest first, like the old sheet
   [['Maintenance ' + d.year, d.collected], ['Water ' + d.year, d.water || 0], ['Other income ' + d.year, (d.otherIncome || []).reduce((s, e) => s + e.amount, 0)], ['Spent ' + d.year, d.spent],
-   ['Maintenance dues', d.flats.reduce((s, f) => s + dueOf(f), 0)], ['Water dues', d.waterFlats.reduce((s, f) => s + dueOf(f), 0)], ['Closing balance', d.balance]].forEach(([name, v]) => {
+   ['Maintenance dues', d.flats.reduce((s, f) => s + dueOf(f), 0)], ['Water dues', d.waterFlats.reduce((s, f) => s + waterDue(f), 0)], ['Closing balance', d.balance]].forEach(([name, v]) => {
     const c = el('div', name, 'card');
     c.append(el('b', money(v)));
     $('cards').append(c);
@@ -114,12 +152,12 @@ function show(d) {
   blocks.forEach(b => section($('maint'), b + ' Block', ['Flat', ...months.map(label), 'Due'],
     d.flats.filter(f => f.flat.split('-')[0] === b).map(f => [f.flat, ...months.map(k => cell(f, k)), money(dueOf(f))])));
 
-  const wm = d.waterMonths.slice().reverse();
   if (!wm.length) $('water').append(el('p', 'No water charges entered.'));
   else {
+    $('water').append(el('p', 'Months show when the bill was raised. Payment is due the following month.'));
     section($('water'), 'Charge per flat', wm.map(label), [wm.map(k => money(d.waterFlats[0] ? d.waterFlats[0].billed[k] : 0))]);
     [...new Set(d.waterFlats.map(f => f.flat.split('-')[0]))].forEach(b => section($('water'), b + ' Block', ['Flat', ...wm.map(label), 'Due'],
-      d.waterFlats.filter(f => f.flat.split('-')[0] === b).map(f => [f.flat, ...wm.map(k => cell(f, k)), money(dueOf(f))])));
+      d.waterFlats.filter(f => f.flat.split('-')[0] === b).map(f => [f.flat, ...wm.map(k => cell(f, k, raised(k))), money(waterDue(f))])));
   }
 
   const oi = d.otherIncome || [];

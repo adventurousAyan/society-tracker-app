@@ -90,6 +90,29 @@ function doGet() {
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
+/** "UPI", "IMPS", "Cash" etc. from the Mode column and the start of the bank narration. */
+function how_(mode, note) {
+  mode = String(mode || '').trim();
+  if (mode && mode !== 'Bank') return mode;
+  const m = String(note || '').match(/\b(UPI|IMPS|NEFT|RTGS)\b/i);
+  return m ? m[1].toUpperCase() : mode ? 'Bank transfer' : '';
+}
+
+/** The bank's transaction reference only. Never account or phone numbers from the narration. */
+function ref_(note) {
+  const s = String(note || '');
+  // HDFC's Ref column: four zeros, then the 12-digit reference
+  let m = s.match(/\b0000(\d{12})\b/);
+  if (m) return m[1];
+  if (/^NEFT/i.test(s)) m = s.match(/\b([A-Z]{2,5}\d{11,18})\b/);
+  else if (/^(UPI|IMPS)\b/i.test(s)) m = s.match(/-(\d{12})(?=-|\s|$)/);
+  return m ? m[1] : '';
+}
+
+function receipt_(amount, paidOn, mode, note) {
+  return { amount: amount, date: paidOn ? dateText_(paidOn) : '', how: how_(mode, note), ref: ref_(note) };
+}
+
 /** Read-only data for one calendar year. */
 function getData(year) {
   const now = monthKey_(new Date());
@@ -111,7 +134,7 @@ function getData(year) {
     const flat = String(r[0]).trim();
     if (!flat) return;
     const from = monthKey_(r[2]) || '0000-00', to = monthKey_(r[3]) || '9999-99';
-    flats[flat] = flats[flat] || { flat: flat, billed: {}, paid: {} };
+    flats[flat] = flats[flat] || { flat: flat, billed: {}, paid: {}, receipts: {} };
     months.forEach(function (k) {
       if (k >= from && k <= to) flats[flat].billed[k] = Number(r[1]) || 0;
     });
@@ -127,7 +150,11 @@ function getData(year) {
     if (received >= start && received <= last) balance += amt;
     if (months.indexOf(k) > -1) {
       collected += amt;
-      if (flat) flat.paid[k] = (flat.paid[k] || 0) + amt;
+      if (flat) {
+        flat.paid[k] = (flat.paid[k] || 0) + amt;
+        // date, method and reference only: the narration holds names and account numbers
+        (flat.receipts[k] = flat.receipts[k] || []).push(receipt_(amt, r[3], r[4], r[5]));
+      }
     }
   });
 
@@ -160,7 +187,7 @@ function getData(year) {
   const waterFlats = Object.keys(flats).sort().map(function (f) {
     const billed = {};
     waterMonths.forEach(function (m) { billed[m] = state.charges[m]; });
-    return { flat: f, billed: billed, paid: state.paid[f] || {} };
+    return { flat: f, billed: billed, paid: state.paid[f] || {}, receipts: state.receipts[f] || {} };
   });
 
   // the chosen year only. Narrations hold names, so they are not sent.
@@ -179,7 +206,7 @@ function getData(year) {
 
   return {
     otherIncome: otherIncome,
-    waterMonths: waterMonths, waterFlats: waterFlats,
+    waterMonths: waterMonths, waterFlats: waterFlats, now: now,
     year: year, months: months, water: water, collected: collected, spent: spent, balance: balance,
     flats: Object.keys(flats).sort().map(function (f) { return flats[f]; }),
     expenses: expenses

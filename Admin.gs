@@ -334,7 +334,8 @@ function classify_(txns) {
         doubts.push('Possibly already entered: choose Ignore if so');
       }
       if (flat && flat === adjust.flat) doubts.push(flat + ': check the expense adjustment');
-      months.forEach(function (k) { paid[flat + ' ' + k] = (paid[flat + ' ' + k] || 0) + Math.min(fee, t.amount); });
+      // a row already filed is in these totals, so it must not count again
+      if (!t.saved) months.forEach(function (k) { paid[flat + ' ' + k] = (paid[flat + ' ' + k] || 0) + Math.min(fee, t.amount); });
       row.months = months.join(', ');
       if (row.water && flat) {
         const due = waterDue_(water, flat);
@@ -353,7 +354,7 @@ function classify_(txns) {
           const part = Math.min(d.left, left);
           left -= part;
           used.push(d.month);
-          water.paid[flat][d.month] = (water.paid[flat][d.month] || 0) + part;
+          if (!t.saved) water.paid[flat][d.month] = (water.paid[flat][d.month] || 0) + part;
           if (part < d.left) doubts.push('Water is less than due for ' + d.month + ': check Water for');
         });
         row.waterFor = used.join(', ');
@@ -390,8 +391,13 @@ function readStatement(lines, month) {
     t.key = base + ':' + count[base];
   });
   const keys = savedKeys_();
+  txns.forEach(function (t) { t.saved = keys[t.key] || ''; });
   const rows = classify_(txns);
-  rows.forEach(function (r) { r.saved = keys[r.key] || ''; });
+  const filed = filed_();
+  rows.forEach(function (r) {
+    r.saved = keys[r.key] || '';
+    if (filed[r.key]) r.current = filed[r.key];
+  });
 
   let summary = '';
   if (txns.length) {
@@ -418,6 +424,65 @@ function readReview() {
   return { rows: rows, summary: '' };
 }
 
+/** What each statement row is filed as today, in the shape of the form. */
+function filed_() {
+  const ss = SpreadsheetApp.getActive(), found = {};
+  const take = function (name, at, use) {
+    if (!ss.getSheetByName(name)) return;
+    rows_(name).forEach(function (r) {
+      const key = String(r[at]);
+      if (key.indexOf('pdf:') !== 0) return;
+      use(found[key] = found[key] || { months: [], waterFor: [], water: 0, flat: '', paid: false, lines: [] }, r);
+    });
+  };
+  take('Payments', 6, function (f, r) { f.paid = true; f.flat = String(r[1]); f.months.push(monthKey_(r[0])); });
+  take('Water', 5, function (f, r) {
+    f.flat = String(r[1]);
+    f.water += Number(r[2]) || 0;
+    if (r[6]) f.waterFor.push(monthKey_(r[6]));
+  });
+  take('Other', 5, function (f, r) {
+    const note = String(r[3]);
+    f.lines.push({ type: r[1] === 'Ignored' ? 'Ignore' : 'Other income', amount: Number(r[2]), category: String(r[4]),
+      note: note.indexOf(' | ') > -1 ? note.split(' | ')[0] : '', flat: String(r[6] || '') });
+  });
+  take('Expenses', 5, function (f, r) {
+    f.lines.push({ type: 'Expense', amount: Number(r[3]), category: String(r[2]), note: String(r[6] || ''), flat: '' });
+  });
+
+  Object.keys(found).forEach(function (key) {
+    const f = found[key];
+    const out = { flat: f.flat, months: f.months.join(', '), water: f.water, waterFor: f.waterFor.join(', '), category: '' };
+    let parts = f.lines;
+    if (f.paid) out.type = 'Maintenance';
+    else if (f.water) out.type = 'Water';
+    else {
+      // added lines are filed first, so the last one is the main line
+      const main = parts[parts.length - 1];
+      parts = parts.slice(0, -1);
+      out.type = main.type;
+      out.category = main.category;
+      out.flat = main.flat;
+      if (main.type === 'Expense') out.remarks = main.note;
+    }
+    out.parts = parts.map(function (p) { return { amount: p.amount, category: p.category, note: p.note }; });
+    found[key] = out;
+  });
+  return found;
+}
+
+/** Removes everything filed from these statement rows, so that they can be filed afresh. */
+function unfile_(keys) {
+  const ss = SpreadsheetApp.getActive();
+  [['Payments', 6], ['Expenses', 5], ['Water', 5], ['Other', 5]].forEach(function (s) {
+    if (!ss.getSheetByName(s[0])) return;
+    const rows = rows_(s[0]);
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (keys[rows[i][s[1]]]) ss.getSheetByName(s[0]).deleteRow(i + 2);
+    }
+  });
+}
+
 function monthList_(text) {
   return String(text).split(',').map(function (m) { return m.trim(); }).filter(String);
 }
@@ -433,7 +498,9 @@ function saveRows(rows) {
     const valid = {};
     rows_('Flats').forEach(function (r) { valid[String(r[0]).trim()] = true; });
     const keys = savedKeys_();
-    const fresh = rows.filter(function (x) { return !keys[x.key] || keys[x.key] === 'Waiting in Review pending'; });
+    const fresh = rows.filter(function (x) {
+      return (x.override && x.tick) || !keys[x.key] || keys[x.key] === 'Waiting in Review pending';
+    });
 
     fresh.forEach(function (x) {
       if (!x.tick) return;
@@ -469,6 +536,11 @@ function saveRows(rows) {
     rows_('Review').forEach(function (r, i) { parked[r[5]] = i + 2; });
     const done = [];
     let saved = 0, held = 0;
+    // every ticked row has passed the checks above, so old entries can go
+    const replace = {};
+    fresh.forEach(function (x) { if (x.override) replace[x.key] = true; });
+    const replaced = Object.keys(replace).length;
+    if (replaced) unfile_(replace);
     fresh.forEach(function (x) {
       const day = toDate_(x.date);
       if (!x.tick) {
@@ -507,7 +579,7 @@ function saveRows(rows) {
       saved++;
     });
     done.sort(function (a, b) { return b - a; }).forEach(function (row) { review.deleteRow(row); });
-    return saved + ' rows saved, ' + held + ' waiting in Review pending.';
+    return saved + ' rows saved' + (replaced ? ' (' + replaced + ' overridden)' : '') + ', ' + held + ' waiting in Review pending.';
   } finally {
     lock.releaseLock();
   }
@@ -542,25 +614,29 @@ function isMonth_(m) { return /^20\d\d-(0[1-9]|1[0-2])$/.test(m); }
 /** Charges per month, and what each flat has paid against each. Rows with no 'For month' clear the oldest first. */
 function waterState_() {
   const ss = SpreadsheetApp.getActive();
-  const state = { charges: {}, paid: {} };
+  const state = { charges: {}, paid: {}, receipts: {} };
   if (ss.getSheetByName('Water charges')) rows_('Water charges').forEach(function (r) {
     if (r[0]) state.charges[monthKey_(r[0])] = Number(r[1]) || 0;
   });
   const loose = [];
-  const add = function (flat, month, amount) {
+  const add = function (flat, month, amount, r) {
+    const cash = /^Cash\b/.test(String(r[4]));
+    state.receipts[flat] = state.receipts[flat] || {};
+    (state.receipts[flat][month] = state.receipts[flat][month] || []).push(
+      receipt_(amount, r[3], cash ? 'Cash' : String(r[5]).indexOf('pdf:') === 0 ? 'Bank' : '', r[4]));
     state.paid[flat] = state.paid[flat] || {};
     state.paid[flat][month] = (state.paid[flat][month] || 0) + amount;
   };
   if (ss.getSheetByName('Water')) rows_('Water').forEach(function (r) {
     const flat = String(r[1]).trim(), amount = Number(r[2]) || 0;
-    if (r[6]) add(flat, monthKey_(r[6]), amount);
-    else loose.push({ flat: flat, amount: amount });
+    if (r[6]) add(flat, monthKey_(r[6]), amount, r);
+    else loose.push({ flat: flat, amount: amount, row: r });
   });
   loose.forEach(function (p) {
     let left = p.amount;
     waterDue_(state, p.flat).forEach(function (d) {
       const part = Math.min(d.left, left);
-      if (part > 0) { add(p.flat, d.month, part); left -= part; }
+      if (part > 0) { add(p.flat, d.month, part, p.row); left -= part; }
     });
   });
   return state;

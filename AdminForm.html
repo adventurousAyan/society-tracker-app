@@ -64,7 +64,10 @@ function fit(i) {
   months.hidden = water.hidden = type.value !== 'Maintenance';
   waterFor.hidden = !['Maintenance', 'Water'].includes(type.value);
   category.hidden = !['Expense', 'Other income'].includes(type.value);
-  add.hidden = split.hidden = type.value === 'Ignore' || rows[i].saved !== '';
+  const locked = rows[i].saved !== '' && !inputs[i].override.checked;
+  add.hidden = type.value === 'Ignore' || locked;
+  split.hidden = type.value === 'Ignore';
+  [type, flat, months, water, waterFor, category, ...split.querySelectorAll('input,button')].forEach(e => e.disabled = locked);
 }
 
 function show(result) {
@@ -80,9 +83,12 @@ function show(result) {
   const t = make('table'), head = t.insertRow();
   ['Save', 'Date', 'Narration', 'Amount', 'Type', 'Flat', 'Months (yyyy-mm)', 'Water ₹', 'Water for', 'Category', 'Split'].forEach(h => head.append(make('th', { textContent: h })));
   rows.forEach((r, i) => {
+    // a saved row shows what is filed, not a fresh suggestion
+    if (r.current) Object.assign(r, r.current);
     const tr = t.insertRow();
     if (!r.sure && !r.saved) tr.className = 'check';
     const tick = make('input', { type: 'checkbox', checked: r.sure && !r.saved, disabled: !!r.saved });
+    const override = make('input', { type: 'checkbox' });
     const type = make('select');
     (r.debit ? ['Expense', 'Ignore'] : ['Maintenance', 'Water', 'Other income', 'Ignore']).forEach(v => type.add(new Option(v, v)));
     type.value = r.type;
@@ -102,6 +108,11 @@ function show(result) {
     narr.append(make('div', { className: 'note', textContent: r.saved || r.remarks }));
     const amount = (r.debit ? '−₹' : '+₹') + r.amount.toLocaleString('en-IN');
     [tick, r.date, narr, amount, type, flat, months, water, waterFor, category].forEach(v => tr.insertCell().append(v));
+    if (r.saved) {
+      const label = make('label', { className: 'note' });
+      label.append(override, ' Override');
+      tick.parentNode.append(label);
+    }
     // extra lines for a cumulative payment, shown under the row
     const add = make('button', { type: 'button', textContent: '+ Add', className: 'small' });
     tr.insertCell().append(add);
@@ -134,10 +145,16 @@ function show(result) {
     add.onclick = () => addPart({ amount: '', category: '', note: '' }, true);
     flat.after(who);
     type.addEventListener('change', () => setTimeout(name));
-    inputs.push({ tick, type, flat, months, water, waterFor, category, add, split, parts });
+    inputs.push({ tick, override, type, flat, months, water, waterFor, category, add, split, parts });
+    override.onchange = () => {
+      tick.disabled = !override.checked;
+      tick.checked = override.checked;
+      tr.className = override.checked ? 'check' : '';
+      fit(i);
+    };
     (r.parts || []).forEach(p => addPart(p));
     // editing a row ticks it
-    [type, flat, months, water, waterFor, category].forEach(el => el.addEventListener('change', () => { if (!r.saved) tick.checked = true; fit(i); }));
+    [type, flat, months, water, waterFor, category].forEach(el => el.addEventListener('change', () => { if (!tick.disabled) tick.checked = true; fit(i); }));
     fit(i);
     name();
   });
@@ -148,8 +165,9 @@ $('save').onclick = () => {
   $('save').disabled = true;
   const out = rows.map((r, i) => ({ ...r, tick: inputs[i].tick.checked, type: inputs[i].type.value, flat: inputs[i].flat.value,
     months: inputs[i].months.value, water: inputs[i].water.value, waterFor: inputs[i].waterFor.value, category: inputs[i].category.value,
+    override: inputs[i].override.checked,
     parts: inputs[i].parts.map(p => ({ amount: p.amount.value, category: p.name.value, note: p.note.value })) }))
-    .filter(r => !r.saved);
+    .filter(r => !r.saved || (r.override && r.tick));
   run('saveRows', t => { say(t); $('save').disabled = false; $('save').hidden = true; }, out);
 };
 
